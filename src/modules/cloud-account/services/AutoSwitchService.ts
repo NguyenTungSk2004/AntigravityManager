@@ -10,7 +10,7 @@ export class AutoSwitchService {
    * 1. Not the current account (unless it's the only one).
    * 2. Status is 'active'.
    * 3. Has quota > 5% for all models (or at least gemini-pro).
-   * 4. Sorted by highest quota then last_used (least recently used preferred for rotation? or most? Let's say highest quota first).
+   * 4. Sorted by plan tier (ultra > pro > free/unknown), then highest average quota.
    */
   static async findBestAccount(currentAccountId: string): Promise<CloudAccount | null> {
     const accounts = await CloudAccountRepo.getAccounts();
@@ -35,14 +35,35 @@ export class AutoSwitchService {
     if (candidates.length === 0) return null;
 
     // Sort by "Best"
-    // Heuristic: Highest average quota availability
+    // Heuristic: Highest plan tier first, then highest average quota availability
     candidates.sort((a, b) => {
+      const tierWeightA = this.getTierWeight(a);
+      const tierWeightB = this.getTierWeight(b);
+
+      if (tierWeightA !== tierWeightB) {
+        return tierWeightB - tierWeightA; // Descending order of tier (Pro/Ultra first)
+      }
+
       const avgA = this.calculateAverageQuota(a);
       const avgB = this.calculateAverageQuota(b);
       return avgB - avgA; // Descending
     });
 
     return candidates[0];
+  }
+
+  /**
+   * Rank account plans.
+   * Higher values have higher priority during auto-switch.
+  */
+  private static getTierWeight(account: CloudAccount): number {
+    const tier = account.quota?.subscription_tier?.trim().toLowerCase();
+    switch (tier) {
+      case 'ultra': return 3;
+      case 'pro': return 2;
+      case 'free': return 1;
+      default: return 0;
+    }
   }
 
   private static calculateAverageQuota(account: CloudAccount): number {
@@ -79,6 +100,9 @@ export class AutoSwitchService {
 
       const nextAccount = await this.findBestAccount(currentAccount.id);
       if (nextAccount) {
+        logger.info(
+          `AutoSwitch: Selected ${nextAccount.email} (tier=${nextAccount.quota?.subscription_tier ?? 'unknown'}, avgQuota=${this.calculateAverageQuota(nextAccount).toFixed(2)}%)`,
+        );
         logger.info(`AutoSwitch: Switching to ${nextAccount.email}...`);
 
         // Notify user (via toast? we are in main process... IPC event?)
